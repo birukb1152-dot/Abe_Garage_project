@@ -1,5 +1,49 @@
 import pool from "../config/db.js";
 import { randomBytes } from "crypto";
+import { createNotification } from "./notification.controller.js";
+
+// Send notifications to all active administrators and receptionists.
+// Notification failures must never interrupt the main business operation.
+const notifyActiveManagementUsers = async ({
+  title,
+  message,
+  notification_type = "info",
+  related_type,
+  related_id,
+}) => {
+  try {
+    const [recipients] = await pool.execute(
+      `SELECT id
+       FROM users
+       WHERE role IN ('admin', 'receptionist')
+         AND is_active = 1`,
+    );
+
+    const results = await Promise.allSettled(
+      recipients.map((user) =>
+        createNotification({
+          user_id: user.id,
+          title,
+          message,
+          notification_type,
+          related_type,
+          related_id,
+        }),
+      ),
+    );
+
+    results.forEach((result) => {
+      if (result.status === "rejected") {
+        console.error(
+          "Failed to send an order notification:",
+          result.reason?.message,
+        );
+      }
+    });
+  } catch (error) {
+    console.error("Order notification error:", error.message);
+  }
+};
 
 // Create a new order
 export const createOrder = async (req, res) => {
@@ -270,6 +314,14 @@ export const createOrder = async (req, res) => {
     }
 
     await connection.commit();
+
+    await notifyActiveManagementUsers({
+      title: "New Order Created",
+      message: `Order ${orderNumber} has been created.`,
+      notification_type: "info",
+      related_type: "order",
+      related_id: orderId,
+    });
 
     return res.status(201).json({
       status: "success",
@@ -780,46 +832,46 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     // Restore stock when cancelling an approved or in-progress order
-   if (newStatus === "cancelled" && currentStatus === "approved") {
-     for (const part of parts) {
-       const [inventory] = await connection.execute(
-         `SELECT id, quantity
+    if (newStatus === "cancelled" && currentStatus === "approved") {
+      for (const part of parts) {
+        const [inventory] = await connection.execute(
+          `SELECT id, quantity
            FROM inventory
            WHERE id = ?
            FOR UPDATE`,
-         [part.inventory_id],
-       );
+          [part.inventory_id],
+        );
 
-       if (inventory.length === 0) {
-         throw new Error(
-           `Inventory item ${part.inventory_id} no longer exists`,
-         );
-       }
+        if (inventory.length === 0) {
+          throw new Error(
+            `Inventory item ${part.inventory_id} no longer exists`,
+          );
+        }
 
-       const restoredQuantity = Number(part.total_quantity);
-       const previousQuantity = Number(inventory[0].quantity);
+        const restoredQuantity = Number(part.total_quantity);
+        const previousQuantity = Number(inventory[0].quantity);
 
-       const newQuantity = previousQuantity + restoredQuantity;
+        const newQuantity = previousQuantity + restoredQuantity;
 
-       if (
-         !Number.isSafeInteger(newQuantity) ||
-         newQuantity < 0 ||
-         newQuantity > 2147483647
-       ) {
-         throw new Error(
-           "Restored inventory quantity exceeds the allowed database limit",
-         );
-       }
+        if (
+          !Number.isSafeInteger(newQuantity) ||
+          newQuantity < 0 ||
+          newQuantity > 2147483647
+        ) {
+          throw new Error(
+            "Restored inventory quantity exceeds the allowed database limit",
+          );
+        }
 
-       await connection.execute(
-         `UPDATE inventory
+        await connection.execute(
+          `UPDATE inventory
            SET quantity = ?
            WHERE id = ?`,
-         [newQuantity, part.inventory_id],
-       );
+          [newQuantity, part.inventory_id],
+        );
 
-       await connection.execute(
-         `INSERT INTO stock_movements (
+        await connection.execute(
+          `INSERT INTO stock_movements (
             inventory_id,
             order_id,
             movement_type,
@@ -830,18 +882,18 @@ export const updateOrderStatus = async (req, res) => {
             performed_by
           )
           VALUES (?, ?, 'stock_in', ?, ?, ?, ?, ?)`,
-         [
-           part.inventory_id,
-           orderId,
-           restoredQuantity,
-           previousQuantity,
-           newQuantity,
-           `Cancelled order ${order.order_number}`,
-           req.user.id,
-         ],
-       );
-     }
-   }
+          [
+            part.inventory_id,
+            orderId,
+            restoredQuantity,
+            previousQuantity,
+            newQuantity,
+            `Cancelled order ${order.order_number}`,
+            req.user.id,
+          ],
+        );
+      }
+    }
 
     // Update the order status
     if (newStatus === "completed") {
@@ -861,6 +913,19 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     await connection.commit();
+
+    await notifyActiveManagementUsers({
+      title: "Order Status Updated",
+      message: `Order ${order.order_number} status changed from ${currentStatus} to ${newStatus}.`,
+      notification_type:
+        newStatus === "completed"
+          ? "success"
+          : newStatus === "cancelled"
+            ? "warning"
+            : "info",
+      related_type: "order",
+      related_id: orderId,
+    });
 
     return res.status(200).json({
       status: "success",

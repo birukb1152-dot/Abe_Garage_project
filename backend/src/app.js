@@ -15,6 +15,7 @@ import employeeRoutes from "./routes/employee.routes.js";
 import serviceRoutes from "./routes/service.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import invoiceRoutes from "./routes/invoice.routes.js";
+import notificationRoutes from "./routes/notification.routes.js";
 
 const app = express();
 
@@ -65,6 +66,7 @@ app.use("/api/employees", employeeRoutes);
 app.use("/api/services", serviceRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/invoices", invoiceRoutes);
+app.use("/api/notifications", notificationRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
