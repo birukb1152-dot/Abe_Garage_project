@@ -1,5 +1,49 @@
 import pool from "../config/db.js";
 import { randomBytes } from "crypto";
+import { createNotification } from "./notification.controller.js";
+
+// Notify all active administrators and receptionists.
+// Notification failures must never interrupt invoice or payment operations.
+const notifyActiveManagementUsers = async ({
+  title,
+  message,
+  notification_type = "info",
+  related_type,
+  related_id,
+}) => {
+  try {
+    const [recipients] = await pool.execute(
+      `SELECT id
+       FROM users
+       WHERE role IN ('admin', 'receptionist')
+         AND is_active = 1`,
+    );
+
+    const results = await Promise.allSettled(
+      recipients.map((user) =>
+        createNotification({
+          user_id: user.id,
+          title,
+          message,
+          notification_type,
+          related_type,
+          related_id,
+        }),
+      ),
+    );
+
+    results.forEach((result) => {
+      if (result.status === "rejected") {
+        console.error(
+          "Failed to send an invoice notification:",
+          result.reason?.message,
+        );
+      }
+    });
+  } catch (error) {
+    console.error("Invoice notification error:", error.message);
+  }
+};
 
 // Validate YYYY-MM-DD dates
 const isValidDate = (value) => {
@@ -207,6 +251,15 @@ export const createInvoice = async (req, res) => {
     );
 
     await connection.commit();
+
+    // Notify management that a new invoice was created.
+    await notifyActiveManagementUsers({
+      title: "New Invoice Created",
+      message: `Invoice ${invoiceNumber} has been created for order ${order.order_number}.`,
+      notification_type: "info",
+      related_type: "invoice",
+      related_id: invoiceId,
+    });
 
     return res.status(201).json({
       status: "success",
@@ -552,12 +605,7 @@ export const voidInvoice = async (req, res) => {
 export const recordPayment = async (req, res) => {
   const invoiceId = Number(req.params.id);
 
-  const {
-    amount,
-    payment_method,
-    transaction_reference,
-    notes,
-  } = req.body;
+  const { amount, payment_method, transaction_reference, notes } = req.body;
 
   if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) {
     return res.status(400).json({
@@ -579,12 +627,7 @@ export const recordPayment = async (req, res) => {
     });
   }
 
-  const validMethods = [
-    "cash",
-    "card",
-    "bank_transfer",
-    "mobile_money",
-  ];
+  const validMethods = ["cash", "card", "bank_transfer", "mobile_money"];
 
   if (!validMethods.includes(payment_method)) {
     return res.status(400).json({
@@ -601,7 +644,8 @@ export const recordPayment = async (req, res) => {
   ) {
     return res.status(400).json({
       status: "error",
-      message: "Transaction reference must be a string of at most 100 characters or null",
+      message:
+        "Transaction reference must be a string of at most 100 characters or null",
     });
   }
 
@@ -678,10 +722,7 @@ export const recordPayment = async (req, res) => {
     const newPaidCents = paidCents + paymentCents;
     const newBalanceCents = balanceCents - paymentCents;
 
-    const newStatus =
-      newBalanceCents === 0
-        ? "paid"
-        : "partially_paid";
+    const newStatus = newBalanceCents === 0 ? "paid" : "partially_paid";
 
     // Save payment record
     const [paymentResult] = await connection.execute(
@@ -720,6 +761,26 @@ export const recordPayment = async (req, res) => {
     );
 
     await connection.commit();
+
+    // Notify management that a payment was received.
+    await notifyActiveManagementUsers({
+      title: "Payment Received",
+      message: `A payment of ${(paymentCents / 100).toFixed(2)} was received for invoice ${invoice.invoice_number}.`,
+      notification_type: newStatus === "paid" ? "success" : "info",
+      related_type: "invoice",
+      related_id: invoiceId,
+    });
+
+    // Send an additional notification when the invoice is fully paid.
+    if (newStatus === "paid") {
+      await notifyActiveManagementUsers({
+        title: "Invoice Fully Paid",
+        message: `Invoice ${invoice.invoice_number} has been fully paid.`,
+        notification_type: "success",
+        related_type: "invoice",
+        related_id: invoiceId,
+      });
+    }
 
     return res.status(201).json({
       status: "success",
