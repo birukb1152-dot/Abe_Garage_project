@@ -1,6 +1,7 @@
 import pool from "../config/db.js";
 import { randomBytes } from "crypto";
 import { createNotification } from "./notification.controller.js";
+import { notifyLowStock } from "../utils/stockNotification.js";
 
 // Send notifications to all active administrators and receptionists.
 // Notification failures must never interrupt the main business operation.
@@ -712,6 +713,7 @@ export const updateOrderStatus = async (req, res) => {
   }
 
   let connection;
+  let lowStockAlerts = [];
 
   try {
     connection = await pool.getConnection();
@@ -772,10 +774,11 @@ export const updateOrderStatus = async (req, res) => {
     if (newStatus === "approved") {
       for (const part of parts) {
         const [inventory] = await connection.execute(
-          `SELECT id, part_name, quantity
-           FROM inventory
-           WHERE id = ?
-           FOR UPDATE`,
+          `SELECT id, part_name, quantity,
+          minimum_stock, low_stock_alert_active
+          FROM inventory
+          WHERE id = ?
+          FOR UPDATE`,
           [part.inventory_id],
         );
 
@@ -798,12 +801,28 @@ export const updateOrderStatus = async (req, res) => {
         }
 
         const newQuantity = previousQuantity - requiredQuantity;
+        const minimumStock = Number(inventory[0].minimum_stock);
+        let alertState = Number(inventory[0].low_stock_alert_active);
+
+        if (newQuantity > minimumStock) {
+          alertState = 0;
+        } else if (alertState === 0) {
+          alertState = 1;
+
+          lowStockAlerts.push({
+            inventoryId: Number(part.inventory_id),
+            partName: inventory[0].part_name,
+            partNumber: inventory[0].part_number,
+            quantity: newQuantity,
+            minimumStock,
+          });
+        }
 
         await connection.execute(
           `UPDATE inventory
-           SET quantity = ?
-           WHERE id = ?`,
-          [newQuantity, part.inventory_id],
+            SET quantity = ?, low_stock_alert_active = ?
+            WHERE id = ?`,
+          [newQuantity, alertState, part.inventory_id],
         );
 
         await connection.execute(
@@ -835,10 +854,11 @@ export const updateOrderStatus = async (req, res) => {
     if (newStatus === "cancelled" && currentStatus === "approved") {
       for (const part of parts) {
         const [inventory] = await connection.execute(
-          `SELECT id, quantity
-           FROM inventory
-           WHERE id = ?
-           FOR UPDATE`,
+          `SELECT id, part_name, part_number, quantity,
+          minimum_stock, low_stock_alert_active
+          FROM inventory
+          WHERE id = ?
+          FOR UPDATE`,
           [part.inventory_id],
         );
 
@@ -852,6 +872,11 @@ export const updateOrderStatus = async (req, res) => {
         const previousQuantity = Number(inventory[0].quantity);
 
         const newQuantity = previousQuantity + restoredQuantity;
+        const minimumStock = Number(inventory[0].minimum_stock);
+        const alertState =
+          newQuantity > minimumStock
+            ? 0
+            : Number(inventory[0].low_stock_alert_active);
 
         if (
           !Number.isSafeInteger(newQuantity) ||
@@ -865,9 +890,9 @@ export const updateOrderStatus = async (req, res) => {
 
         await connection.execute(
           `UPDATE inventory
-           SET quantity = ?
-           WHERE id = ?`,
-          [newQuantity, part.inventory_id],
+            SET quantity = ?, low_stock_alert_active = ?
+            WHERE id = ?`,
+          [newQuantity, alertState, part.inventory_id],
         );
 
         await connection.execute(
@@ -913,6 +938,10 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     await connection.commit();
+
+    for (const alert of lowStockAlerts) {
+      await notifyLowStock(alert);
+    }
 
     await notifyActiveManagementUsers({
       title: "Order Status Updated",

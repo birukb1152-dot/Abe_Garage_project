@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { notifyLowStock } from "../utils/stockNotification.js";
 
 // Issue parts to a service job
 export const issuePartsToServiceJob = async (req, res) => {
@@ -89,10 +90,11 @@ export const issuePartsToServiceJob = async (req, res) => {
 
     // 10. Find and lock inventory item
     const [inventoryItems] = await connection.query(
-      `SELECT id, part_name, quantity, unit_price
-       FROM inventory
-       WHERE id = ?
-       FOR UPDATE`,
+      `SELECT id, part_name, part_number, quantity, unit_price,
+          minimum_stock, low_stock_alert_active
+          FROM inventory
+          WHERE id = ?
+          FOR UPDATE`,
       [inventory_id],
     );
 
@@ -122,6 +124,24 @@ export const issuePartsToServiceJob = async (req, res) => {
     const previousQuantity = inventoryItem.quantity;
     const newQuantity = previousQuantity - quantity;
 
+    const minimumStock = Number(inventoryItem.minimum_stock);
+    let alertState = Number(inventoryItem.low_stock_alert_active);
+    let lowStockAlert = null;
+
+    if (newQuantity > minimumStock) {
+      alertState = 0;
+    } else if (alertState === 0) {
+      alertState = 1;
+
+      lowStockAlert = {
+        inventoryId: inventory_id,
+        partName: inventoryItem.part_name,
+        partNumber: inventoryItem.part_number,
+        quantity: newQuantity,
+        minimumStock,
+      };
+    }
+
     // 12. Record part usage on service job
     const [partResult] = await connection.query(
       `INSERT INTO service_job_parts
@@ -139,9 +159,9 @@ export const issuePartsToServiceJob = async (req, res) => {
     // 13. Update inventory quantity
     await connection.query(
       `UPDATE inventory
-       SET quantity = ?
-       WHERE id = ?`,
-      [newQuantity, inventory_id],
+        SET quantity = ?, low_stock_alert_active = ?
+        WHERE id = ?`,
+      [newQuantity, alertState, inventory_id],
     );
 
     // 14. Record stock movement
@@ -171,6 +191,10 @@ export const issuePartsToServiceJob = async (req, res) => {
 
     // 15. Commit transaction
     await connection.commit();
+
+    if (lowStockAlert) {
+      await notifyLowStock(lowStockAlert);
+    }
 
     return res.status(201).json({
       status: "success",
@@ -206,8 +230,6 @@ export const issuePartsToServiceJob = async (req, res) => {
 };
 
 // Get all parts used on a service job
-
-// Get all parts used on a service job
 export const getPartsUsedOnServiceJob = async (req, res) => {
   const jobId = Number(req.params.jobId);
 
@@ -235,7 +257,7 @@ export const getPartsUsedOnServiceJob = async (req, res) => {
       `SELECT id, assigned_mechanic_id
        FROM service_jobs
        WHERE id = ?`,
-      [jobId]
+      [jobId],
     );
 
     if (jobs.length === 0) {
@@ -275,7 +297,7 @@ export const getPartsUsedOnServiceJob = async (req, res) => {
          ON sjp.inventory_id = i.id
        WHERE sjp.service_job_id = ?
        ORDER BY sjp.created_at DESC`,
-      [jobId]
+      [jobId],
     );
 
     // 6. Return results
@@ -285,7 +307,6 @@ export const getPartsUsedOnServiceJob = async (req, res) => {
       count: parts.length,
       parts,
     });
-
   } catch (error) {
     console.error("Get service job parts error:", error);
 
@@ -295,7 +316,6 @@ export const getPartsUsedOnServiceJob = async (req, res) => {
     });
   }
 };
-
 
 // Return issued parts from a service job
 export const returnPartsFromServiceJob = async (req, res) => {
@@ -348,7 +368,7 @@ export const returnPartsFromServiceJob = async (req, res) => {
        FROM service_job_parts
        WHERE id = ?
        FOR UPDATE`,
-      [partId]
+      [partId],
     );
 
     if (parts.length === 0) {
@@ -362,8 +382,7 @@ export const returnPartsFromServiceJob = async (req, res) => {
 
     const part = parts[0];
 
-    const remainingQuantity =
-      part.quantity - part.returned_quantity;
+    const remainingQuantity = part.quantity - part.returned_quantity;
 
     // 7. Check outstanding quantity
     if (quantity > remainingQuantity) {
@@ -379,11 +398,12 @@ export const returnPartsFromServiceJob = async (req, res) => {
 
     // 8. Find and lock inventory item
     const [inventoryItems] = await connection.query(
-      `SELECT id, part_name, quantity
-       FROM inventory
-       WHERE id = ?
-       FOR UPDATE`,
-      [part.inventory_id]
+      `SELECT id, part_name, quantity,
+          minimum_stock, low_stock_alert_active
+          FROM inventory
+          WHERE id = ?
+          FOR UPDATE`,
+      [part.inventory_id],
     );
 
     if (inventoryItems.length === 0) {
@@ -400,23 +420,28 @@ export const returnPartsFromServiceJob = async (req, res) => {
     const previousQuantity = inventoryItem.quantity;
     const newQuantity = previousQuantity + quantity;
 
-    const newReturnedQuantity =
-      part.returned_quantity + quantity;
+    const minimumStock = Number(inventoryItem.minimum_stock);
+    const alertState =
+      newQuantity > minimumStock
+        ? 0
+        : Number(inventoryItem.low_stock_alert_active);
+
+    const newReturnedQuantity = part.returned_quantity + quantity;
 
     // 9. Update returned quantity
     await connection.query(
       `UPDATE service_job_parts
        SET returned_quantity = ?
        WHERE id = ?`,
-      [newReturnedQuantity, partId]
+      [newReturnedQuantity, partId],
     );
 
     // 10. Restore inventory stock
     await connection.query(
       `UPDATE inventory
-       SET quantity = ?
-       WHERE id = ?`,
-      [newQuantity, part.inventory_id]
+        SET quantity = ?, low_stock_alert_active = ?
+        WHERE id = ?`,
+      [newQuantity, alertState, part.inventory_id],
     );
 
     // 11. Record stock movement
@@ -441,7 +466,7 @@ export const returnPartsFromServiceJob = async (req, res) => {
         newQuantity,
         `Parts returned from service job #${part.service_job_id}`,
         userId,
-      ]
+      ],
     );
 
     // 12. Commit transaction
@@ -457,14 +482,12 @@ export const returnPartsFromServiceJob = async (req, res) => {
         part_name: inventoryItem.part_name,
         quantity_returned: quantity,
         total_returned_quantity: newReturnedQuantity,
-        remaining_issued_quantity:
-          part.quantity - newReturnedQuantity,
+        remaining_issued_quantity: part.quantity - newReturnedQuantity,
         previous_stock: previousQuantity,
         new_stock: newQuantity,
         returned_by: userId,
       },
     });
-
   } catch (error) {
     if (connection) {
       await connection.rollback();
@@ -476,7 +499,6 @@ export const returnPartsFromServiceJob = async (req, res) => {
       status: "error",
       message: "Failed to return service job parts",
     });
-
   } finally {
     if (connection) {
       connection.release();

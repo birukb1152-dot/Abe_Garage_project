@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { notifyLowStock } from "../utils/stockNotification.js";
 
 // Get all inventory items
 export const getInventory = async (req, res) => {
@@ -10,6 +11,8 @@ export const getInventory = async (req, res) => {
         i.part_number,
         i.description,
         i.quantity,
+        i.minimum_stock,
+        i.low_stock_alert_active,
         i.unit_price,
         i.supplier_id,
         s.supplier_name,
@@ -56,6 +59,8 @@ export const getInventoryById = async (req, res) => {
         i.part_number,
         i.description,
         i.quantity,
+        i.minimum_stock,
+        i.low_stock_alert_active,
         i.unit_price,
         i.supplier_id,
         s.supplier_name,
@@ -90,17 +95,19 @@ export const getInventoryById = async (req, res) => {
 };
 
 // Create a new inventory item
+
+// Create a new inventory item
 export const createInventory = async (req, res) => {
   const {
     part_name,
     part_number,
     description,
     quantity,
+    minimum_stock,
     unit_price,
     supplier_id,
   } = req.body;
 
-  // Validate required fields
   if (
     typeof part_name !== "string" ||
     !part_name.trim() ||
@@ -120,7 +127,6 @@ export const createInventory = async (req, res) => {
     });
   }
 
-  // Validate quantity
   if (
     quantity !== undefined &&
     (!Number.isSafeInteger(quantity) || quantity < 0)
@@ -131,7 +137,16 @@ export const createInventory = async (req, res) => {
     });
   }
 
-  // Validate unit price
+  if (
+    minimum_stock !== undefined &&
+    (!Number.isSafeInteger(minimum_stock) || minimum_stock < 0)
+  ) {
+    return res.status(400).json({
+      status: "error",
+      message: "Minimum stock must be a non-negative integer",
+    });
+  }
+
   if (
     unit_price !== undefined &&
     (typeof unit_price !== "number" ||
@@ -146,7 +161,6 @@ export const createInventory = async (req, res) => {
     });
   }
 
-  // Validate supplier ID
   if (
     supplier_id !== undefined &&
     supplier_id !== null &&
@@ -159,7 +173,6 @@ export const createInventory = async (req, res) => {
   }
 
   try {
-    // Check supplier exists
     if (supplier_id !== undefined && supplier_id !== null) {
       const [suppliers] = await pool.execute(
         "SELECT id FROM suppliers WHERE id = ?",
@@ -174,24 +187,45 @@ export const createInventory = async (req, res) => {
       }
     }
 
-    const sql = `
-      INSERT INTO inventory
-      (part_name, part_number, description, quantity, unit_price, supplier_id)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `;
+    const initialQuantity = quantity ?? 0;
+    const minimumStock = minimum_stock ?? 5;
+    const isLowStock = initialQuantity <= minimumStock;
 
-    const values = [
-      part_name.trim(),
-      part_number.trim(),
-      description ?? null,
-      quantity ?? 0,
-      unit_price ?? 0,
-      supplier_id ?? null,
-    ];
+    const [result] = await pool.execute(
+      `INSERT INTO inventory (
+        part_name,
+        part_number,
+        description,
+        quantity,
+        minimum_stock,
+        low_stock_alert_active,
+        unit_price,
+        supplier_id
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        part_name.trim(),
+        part_number.trim(),
+        description ?? null,
+        initialQuantity,
+        minimumStock,
+        isLowStock ? 1 : 0,
+        unit_price ?? 0,
+        supplier_id ?? null,
+      ],
+    );
 
-    const [result] = await pool.execute(sql, values);
+    if (isLowStock) {
+      await notifyLowStock({
+        inventoryId: result.insertId,
+        partName: part_name.trim(),
+        partNumber: part_number.trim(),
+        quantity: initialQuantity,
+        minimumStock,
+      });
+    }
 
-    res.status(201).json({
+    return res.status(201).json({
       status: "ok",
       message: "Inventory item created successfully",
       inventory: {
@@ -199,7 +233,9 @@ export const createInventory = async (req, res) => {
         part_name: part_name.trim(),
         part_number: part_number.trim(),
         description: description ?? null,
-        quantity: quantity ?? 0,
+        quantity: initialQuantity,
+        minimum_stock: minimumStock,
+        low_stock_alert_active: isLowStock ? 1 : 0,
         unit_price: unit_price ?? 0,
         supplier_id: supplier_id ?? null,
       },
@@ -214,55 +250,67 @@ export const createInventory = async (req, res) => {
       });
     }
 
-    res.status(500).json({
+    return res.status(500).json({
       status: "error",
       message: "Failed to create inventory item",
     });
   }
 };
 
+
+// Update an inventory item
 // Update an inventory item
 export const updateInventory = async (req, res) => {
-  let connection ;
-  try{
+  let connection;
+  let lowStockAlert = null;
+
+  try {
     connection = await pool.getConnection();
-    const {id} = req.params;
+    const { id } = req.params;
 
     const {
-    part_name,
-    part_number,
-    description,
-    quantity,
-    unit_price,
-    supplier_id,
-  } = req.body;
+      part_name,
+      part_number,
+      description,
+      quantity,
+      minimum_stock,
+      unit_price,
+      supplier_id,
+    } = req.body;
 
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid inventory ID",
+      });
+    }
 
-  if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) {
-    return res.status(400).json({
-      status: "error",
-      message: "Invalid inventory ID",
-    });
-  }
+    if (quantity !== undefined) {
+      return res.status(400).json({
+        status: "error",
+        message:
+          "Stock quantity cannot be changed here. Use the stock adjustment endpoint.",
+      });
+    }
 
-if (
-    quantity !== undefined
-  ) {
-    return res.status(400).json({
-      status: "error",
-      message:
-        "Stock quantity cannot be changed here. Use the stock adjustment endpoint.",
-    });
-  }
+    if (
+      minimum_stock !== undefined &&
+      (!Number.isSafeInteger(minimum_stock) || minimum_stock < 0)
+    ) {
+      return res.status(400).json({
+        status: "error",
+        message: "Minimum stock must be a non-negative integer",
+      });
+    }
 
-  await connection.beginTransaction();
+    await connection.beginTransaction();
 
-  const [items] = await connection.execute(
-    `SELECT * FROM inventory WHERE id = ? FOR UPDATE`,
-    [id]
-  );
+    const [items] = await connection.execute(
+      `SELECT * FROM inventory WHERE id = ? FOR UPDATE`,
+      [id],
+    );
 
-  if (items.length === 0) {
+    if (items.length === 0) {
       await connection.rollback();
 
       return res.status(404).json({
@@ -271,50 +319,55 @@ if (
       });
     }
 
-const existing = items[0];
+    const existing = items[0];
 
-const updatedPartName = 
-part_name === undefined ? existing.part_name : part_name;
+    const updatedPartName =
+      part_name === undefined ? existing.part_name : part_name;
 
-const updatedPartNumber = 
-part_number === undefined ? existing.part_number : part_number;
+    const updatedPartNumber =
+      part_number === undefined ? existing.part_number : part_number;
 
-const updatedDescription = 
-description === undefined ? existing.description : description;
+    const updatedDescription =
+      description === undefined ? existing.description : description;
 
-const updatedUnitPrice =
-unit_price === undefined ? existing.unit_price : unit_price;
+    const updatedMinimumStock =
+      minimum_stock === undefined
+        ? Number(existing.minimum_stock)
+        : minimum_stock;
 
-const updatedSupplierId =
-supplier_id === undefined ? existing.supplier_id : supplier_id;
+    const updatedUnitPrice =
+      unit_price === undefined ? existing.unit_price : unit_price;
 
+    const updatedSupplierId =
+      supplier_id === undefined ? existing.supplier_id : supplier_id;
 
-  if (
-    typeof updatedPartName !== "string" ||
-    !updatedPartName.trim() 
-  ) {
-
-    await connection.rollback();
-
-    return res.status(400).json({
-      status: "error",
-      message: "Part name must be a non-empty string",
-    });
-  }
-
- if (
-      typeof updatedPartNumber !== "string" ||
-      !updatedPartNumber.trim()
+    if (
+      typeof updatedPartName !== "string" ||
+      !updatedPartName.trim() ||
+      updatedPartName.trim().length > 150
     ) {
       await connection.rollback();
 
       return res.status(400).json({
         status: "error",
-        message: "Part number must be a non-empty string",
+        message: "Part name must be a non-empty string of at most 150 characters",
       });
     }
 
-if (
+    if (
+      typeof updatedPartNumber !== "string" ||
+      !updatedPartNumber.trim() ||
+      updatedPartNumber.trim().length > 100
+    ) {
+      await connection.rollback();
+
+      return res.status(400).json({
+        status: "error",
+        message: "Part number must be a non-empty string of at most 100 characters",
+      });
+    }
+
+    if (
       updatedDescription !== null &&
       updatedDescription !== undefined &&
       typeof updatedDescription !== "string"
@@ -327,18 +380,18 @@ if (
       });
     }
 
-if (
+    if (
       !Number.isFinite(Number(updatedUnitPrice)) ||
-      Number(updatedUnitPrice) < 0
+      Number(updatedUnitPrice) < 0 ||
+      !/^\d{1,8}(\.\d{1,2})?$/.test(String(updatedUnitPrice))
     ) {
       await connection.rollback();
 
       return res.status(400).json({
         status: "error",
-        message: "Unit price must be a non-negative number",
+        message: "Unit price must be a non-negative number with up to 2 decimal places",
       });
     }
-
 
     if (
       updatedSupplierId !== null &&
@@ -353,11 +406,10 @@ if (
       });
     }
 
-
-     if (updatedSupplierId !== null) {
+    if (updatedSupplierId !== null) {
       const [suppliers] = await connection.execute(
         "SELECT id FROM suppliers WHERE id = ?",
-        [updatedSupplierId]
+        [updatedSupplierId],
       );
 
       if (suppliers.length === 0) {
@@ -370,12 +422,32 @@ if (
       }
     }
 
+    const currentQuantity = Number(existing.quantity);
+    const currentAlertState = Number(existing.low_stock_alert_active);
+
+    let updatedAlertState = currentAlertState;
+
+    if (currentQuantity > updatedMinimumStock) {
+      updatedAlertState = 0;
+    } else if (currentAlertState === 0) {
+      updatedAlertState = 1;
+
+      lowStockAlert = {
+        inventoryId: Number(id),
+        partName: updatedPartName.trim(),
+        partNumber: updatedPartNumber.trim(),
+        quantity: currentQuantity,
+        minimumStock: updatedMinimumStock,
+      };
+    }
 
     await connection.execute(
       `UPDATE inventory
        SET part_name = ?,
            part_number = ?,
            description = ?,
+           minimum_stock = ?,
+           low_stock_alert_active = ?,
            unit_price = ?,
            supplier_id = ?
        WHERE id = ?`,
@@ -383,13 +455,19 @@ if (
         updatedPartName.trim(),
         updatedPartNumber.trim(),
         updatedDescription,
+        updatedMinimumStock,
+        updatedAlertState,
         Number(updatedUnitPrice),
         updatedSupplierId,
         id,
-      ]
+      ],
     );
 
     await connection.commit();
+
+    if (lowStockAlert) {
+      await notifyLowStock(lowStockAlert);
+    }
 
     return res.status(200).json({
       status: "success",
@@ -399,13 +477,17 @@ if (
         part_name: updatedPartName.trim(),
         part_number: updatedPartNumber.trim(),
         description: updatedDescription,
-        quantity: existing.quantity,
+        quantity: currentQuantity,
+        minimum_stock: updatedMinimumStock,
+        low_stock_alert_active: updatedAlertState,
         unit_price: Number(updatedUnitPrice),
         supplier_id: updatedSupplierId,
       },
     });
   } catch (error) {
-    await connection.rollback();
+    if (connection) {
+      await connection.rollback();
+    }
 
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({
@@ -421,12 +503,13 @@ if (
       message: "Failed to update inventory item",
     });
   } finally {
-    if(connection){
+    if (connection) {
       connection.release();
     }
   }
 };
 
+// Update inventory stock
 // Update inventory stock
 export const updateInventoryStock = async (req, res) => {
   const id = Number(req.params.id);
@@ -459,14 +542,18 @@ export const updateInventoryStock = async (req, res) => {
   }
 
   let connection;
+  let lowStockAlert = null;
 
   try {
     connection = await pool.getConnection();
-
     await connection.beginTransaction();
 
     const [rows] = await connection.execute(
-      "SELECT id, part_name, part_number, quantity FROM inventory WHERE id = ? FOR UPDATE",
+      `SELECT id, part_name, part_number, quantity,
+              minimum_stock, low_stock_alert_active
+       FROM inventory
+       WHERE id = ?
+       FOR UPDATE`,
       [id],
     );
 
@@ -479,19 +566,38 @@ export const updateInventoryStock = async (req, res) => {
       });
     }
 
-    const previousQuantity = rows[0].quantity;
+    const item = rows[0];
+    const previousQuantity = Number(item.quantity);
+    const minimumStock = Number(item.minimum_stock);
+    let alertState = Number(item.low_stock_alert_active);
 
     if (previousQuantity !== quantity) {
+      if (quantity > minimumStock) {
+        alertState = 0;
+      } else if (alertState === 0) {
+        alertState = 1;
+
+        lowStockAlert = {
+          inventoryId: id,
+          partName: item.part_name,
+          partNumber: item.part_number,
+          quantity,
+          minimumStock,
+        };
+      }
+
       await connection.execute(
-        "UPDATE inventory SET quantity = ? WHERE id = ?",
-        [quantity, id],
+        `UPDATE inventory
+         SET quantity = ?, low_stock_alert_active = ?
+         WHERE id = ?`,
+        [quantity, alertState, id],
       );
 
       await connection.execute(
         `INSERT INTO stock_movements
-  (inventory_id, movement_type, quantity,
-   previous_quantity, new_quantity, reason, performed_by)
-        VALUES (?, 'adjustment', ?, ?, ?, ?, ?)`,
+         (inventory_id, movement_type, quantity,
+          previous_quantity, new_quantity, reason, performed_by)
+         VALUES (?, 'adjustment', ?, ?, ?, ?, ?)`,
         [
           id,
           Math.abs(quantity - previousQuantity),
@@ -505,14 +611,20 @@ export const updateInventoryStock = async (req, res) => {
 
     await connection.commit();
 
+    if (lowStockAlert) {
+      await notifyLowStock(lowStockAlert);
+    }
+
     return res.status(200).json({
       status: "ok",
       message: "Inventory stock updated successfully",
       inventory: {
         id,
-        part_name: rows[0].part_name,
-        part_number: rows[0].part_number,
+        part_name: item.part_name,
+        part_number: item.part_number,
         quantity,
+        minimum_stock: minimumStock,
+        low_stock_alert_active: alertState,
       },
     });
   } catch (error) {
@@ -522,7 +634,7 @@ export const updateInventoryStock = async (req, res) => {
 
     console.error("Failed to update inventory stock:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       status: "error",
       message: "Failed to update inventory stock",
     });
@@ -532,6 +644,7 @@ export const updateInventoryStock = async (req, res) => {
     }
   }
 };
+
 
 // Handle stock in for an inventory item
 export const stockIn = async (req, res) => {
@@ -559,8 +672,7 @@ export const stockIn = async (req, res) => {
   ) {
     return res.status(400).json({
       status: "error",
-      message:
-        "Reason must be a string with a maximum length of 255 characters",
+      message: "Reason must be a string with a maximum length of 255 characters",
     });
   }
 
@@ -571,7 +683,11 @@ export const stockIn = async (req, res) => {
     await connection.beginTransaction();
 
     const [rows] = await connection.execute(
-      "SELECT id, part_name, part_number, quantity FROM inventory WHERE id = ? FOR UPDATE",
+      `SELECT id, part_name, part_number, quantity,
+              minimum_stock, low_stock_alert_active
+       FROM inventory
+       WHERE id = ?
+       FOR UPDATE`,
       [id],
     );
 
@@ -584,7 +700,9 @@ export const stockIn = async (req, res) => {
       });
     }
 
-    const previousQuantity = rows[0].quantity;
+    const item = rows[0];
+    const previousQuantity = Number(item.quantity);
+    const minimumStock = Number(item.minimum_stock);
     const newQuantity = previousQuantity + quantity;
 
     if (!Number.isSafeInteger(newQuantity) || newQuantity > 2147483647) {
@@ -596,16 +714,23 @@ export const stockIn = async (req, res) => {
       });
     }
 
-    await connection.execute("UPDATE inventory SET quantity = ? WHERE id = ?", [
-      newQuantity,
-      id,
-    ]);
+    const alertState =
+      newQuantity > minimumStock
+        ? 0
+        : Number(item.low_stock_alert_active);
+
+    await connection.execute(
+      `UPDATE inventory
+       SET quantity = ?, low_stock_alert_active = ?
+       WHERE id = ?`,
+      [newQuantity, alertState, id],
+    );
 
     await connection.execute(
       `INSERT INTO stock_movements
-      (inventory_id, movement_type, quantity,
-       previous_quantity, new_quantity, reason, performed_by)
-      VALUES (?, 'stock_in', ?, ?, ?, ?, ?)`,
+       (inventory_id, movement_type, quantity,
+        previous_quantity, new_quantity, reason, performed_by)
+       VALUES (?, 'stock_in', ?, ?, ?, ?, ?)`,
       [
         id,
         quantity,
@@ -623,11 +748,13 @@ export const stockIn = async (req, res) => {
       message: "Stock received successfully",
       inventory: {
         id,
-        part_name: rows[0].part_name,
-        part_number: rows[0].part_number,
+        part_name: item.part_name,
+        part_number: item.part_number,
         previous_quantity: previousQuantity,
         quantity_added: quantity,
         new_quantity: newQuantity,
+        minimum_stock: minimumStock,
+        low_stock_alert_active: alertState,
       },
     });
   } catch (error) {
@@ -674,19 +801,23 @@ export const stockOut = async (req, res) => {
   ) {
     return res.status(400).json({
       status: "error",
-      message:
-        "Reason must be a string with a maximum length of 255 characters",
+      message: "Reason must be a string with a maximum length of 255 characters",
     });
   }
 
   let connection;
+  let lowStockAlert = null;
 
   try {
     connection = await pool.getConnection();
     await connection.beginTransaction();
 
     const [rows] = await connection.execute(
-      "SELECT id, part_name, part_number, quantity FROM inventory WHERE id = ? FOR UPDATE",
+      `SELECT id, part_name, part_number, quantity,
+              minimum_stock, low_stock_alert_active
+       FROM inventory
+       WHERE id = ?
+       FOR UPDATE`,
       [id],
     );
 
@@ -699,7 +830,9 @@ export const stockOut = async (req, res) => {
       });
     }
 
-    const previousQuantity = rows[0].quantity;
+    const item = rows[0];
+    const previousQuantity = Number(item.quantity);
+    const minimumStock = Number(item.minimum_stock);
 
     if (quantity > previousQuantity) {
       await connection.rollback();
@@ -713,17 +846,32 @@ export const stockOut = async (req, res) => {
     }
 
     const newQuantity = previousQuantity - quantity;
+    let alertState = Number(item.low_stock_alert_active);
 
-    await connection.execute("UPDATE inventory SET quantity = ? WHERE id = ?", [
-      newQuantity,
-      id,
-    ]);
+    if (newQuantity <= minimumStock && alertState === 0) {
+      alertState = 1;
+
+      lowStockAlert = {
+        inventoryId: id,
+        partName: item.part_name,
+        partNumber: item.part_number,
+        quantity: newQuantity,
+        minimumStock,
+      };
+    }
+
+    await connection.execute(
+      `UPDATE inventory
+       SET quantity = ?, low_stock_alert_active = ?
+       WHERE id = ?`,
+      [newQuantity, alertState, id],
+    );
 
     await connection.execute(
       `INSERT INTO stock_movements
-      (inventory_id, movement_type, quantity,
-       previous_quantity, new_quantity, reason, performed_by)
-      VALUES (?, 'stock_out', ?, ?, ?, ?, ?)`,
+       (inventory_id, movement_type, quantity,
+        previous_quantity, new_quantity, reason, performed_by)
+       VALUES (?, 'stock_out', ?, ?, ?, ?, ?)`,
       [
         id,
         quantity,
@@ -736,16 +884,22 @@ export const stockOut = async (req, res) => {
 
     await connection.commit();
 
+    if (lowStockAlert) {
+      await notifyLowStock(lowStockAlert);
+    }
+
     return res.status(200).json({
       status: "ok",
       message: "Stock issued successfully",
       inventory: {
         id,
-        part_name: rows[0].part_name,
-        part_number: rows[0].part_number,
+        part_name: item.part_name,
+        part_number: item.part_number,
         previous_quantity: previousQuantity,
         quantity_removed: quantity,
         new_quantity: newQuantity,
+        minimum_stock: minimumStock,
+        low_stock_alert_active: alertState,
       },
     });
   } catch (error) {
@@ -858,14 +1012,12 @@ export const deleteInventory = async (req, res) => {
   } catch (error) {
     console.error("Failed to delete inventory item:", error.message);
 
-    if(error.code === "ER_ROW_IS_REFERENCED_2" ||
-      error.errno === 1451
-    ){
-return res.status(409).json({
-  status: "error",
-  message:
-    "Cannot delete this inventory item because it is referenced by existing service records or stock movements.",
-});
+    if (error.code === "ER_ROW_IS_REFERENCED_2" || error.errno === 1451) {
+      return res.status(409).json({
+        status: "error",
+        message:
+          "Cannot delete this inventory item because it is referenced by existing service records or stock movements.",
+      });
     }
 
     res.status(500).json({
