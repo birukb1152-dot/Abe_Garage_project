@@ -189,6 +189,7 @@ export const createSupplier = async (req, res) => {
 };
 
 //update supplier
+
 export const updateSupplier = async (req, res) => {
   try {
     const id = Number(req.params.id);
@@ -200,16 +201,19 @@ export const updateSupplier = async (req, res) => {
       });
     }
 
-    const { supplier_name, contact_person, phone, email, address } = req.body ?? {};
+    const { supplier_name, contact_person, phone, email, address } =
+      req.body ?? {};
 
     if (
-      typeof supplier_name !== "string" ||
-      !supplier_name.trim() ||
-      supplier_name.trim().length > 150
+      supplier_name !== undefined &&
+      (typeof supplier_name !== "string" ||
+        !supplier_name.trim() ||
+        supplier_name.trim().length > 150)
     ) {
       return res.status(400).json({
         status: "error",
-        message: "Valid supplier name is required (maximum 150 characters)",
+        message:
+          "Supplier name must be a non-empty string (maximum 150 characters)",
       });
     }
 
@@ -271,35 +275,38 @@ export const updateSupplier = async (req, res) => {
 
     const [existingRows] = await pool.query(
       "SELECT * FROM suppliers WHERE id = ?",
-      [id]
+      [id],
     );
 
-    if(existingRows.length === 0){
-      return res.status(400).json({
-        status:"error",
-        message:"Supplier not found",
+    if (existingRows.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        message: "Supplier not found",
       });
     }
 
     const existingSupplier = existingRows[0];
 
-    const updatedContactPerson = 
-    contact_person === undefined
-    ? existingSupplier.contact_person
-    : contact_person?.trim() || null;
+    const updatedSupplierName =
+      supplier_name === undefined
+        ? existingSupplier.supplier_name
+        : supplier_name.trim();
+
+    const updatedContactPerson =
+      contact_person === undefined
+        ? existingSupplier.contact_person
+        : contact_person?.trim() || null;
 
     const updatedPhone =
-    phone === undefined
-    ? existingSupplier.phone
-    : phone?.trim() || null;
+      phone === undefined ? existingSupplier.phone : phone?.trim() || null;
 
     const updatedEmail =
-    email === undefined ? existingSupplier.email : normalizedEmail;
+      email === undefined ? existingSupplier.email : normalizedEmail;
 
     const updatedAddress =
-    address === undefined
-    ? existingSupplier.address
-    : address?.trim() || null;
+      address === undefined
+        ? existingSupplier.address
+        : address?.trim() || null;
 
     const sql = `
       UPDATE suppliers
@@ -312,8 +319,8 @@ export const updateSupplier = async (req, res) => {
       WHERE id = ?
     `;
 
-    await pool.query(sql,[
-      supplier_name.trim(),
+    await pool.query(sql, [
+      updatedSupplierName,
       updatedContactPerson,
       updatedPhone,
       updatedEmail,
@@ -328,12 +335,20 @@ export const updateSupplier = async (req, res) => {
   } catch (error) {
     console.error("Update supplier error:", error);
 
+    if (error.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        status: "error",
+        message: "A supplier with this email or name already exists",
+      });
+    }
+
     return res.status(500).json({
       status: "error",
       message: "Internal server error",
     });
   }
 };
+
 
 //delete supplier
 export const deleteSupplier = async (req, res) => {
