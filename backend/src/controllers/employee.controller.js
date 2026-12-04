@@ -148,7 +148,7 @@ export const getEmployees = async (req, res, next) => {
         e.phone,
         e.position,
         e.salary,
-        e.hire_date,
+        DATE_FORMAT(e.hire_date, '%Y-%m-%d') AS hire_date,
         e.employment_status,
         e.created_at,
         e.updated_at
@@ -190,7 +190,7 @@ export const getEmployeeById = async (req, res, next) => {
         e.phone,
         e.position,
         e.salary,
-        e.hire_date,
+        DATE_FORMAT(e.hire_date, '%Y-%m-%d') AS hire_date,
         e.employment_status,
         e.created_at,
         e.updated_at
@@ -342,7 +342,8 @@ export const updateEmployee = async (req, res, next) => {
         e.id, e.user_id,
         u.first_name, u.last_name, u.email, u.role,
         u.is_active AS account_active,
-        e.phone, e.position, e.salary, e.hire_date,
+        e.phone, e.position, e.salary,
+        DATE_FORMAT(e.hire_date, '%Y-%m-%d') AS hire_date,
         e.employment_status, e.created_at, e.updated_at
        FROM employees e
        INNER JOIN users u ON e.user_id = u.id
