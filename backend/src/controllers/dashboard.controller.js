@@ -69,7 +69,12 @@ export const getDashboardSummary = async (req, res) => {
           COALESCE(SUM(status = 'partially_paid'), 0) AS partially_paid,
           COALESCE(SUM(status = 'paid'), 0) AS paid,
           COALESCE(SUM(status = 'void'), 0) AS voided,
-          COALESCE(SUM(balance_due), 0) AS total_balance_due
+          COALESCE(SUM(
+          CASE
+          WHEN status != 'void' THEN balance_due
+          ELSE 0
+          END
+          ), 0) AS total_balance_due
          FROM invoices`,
       ),
 
