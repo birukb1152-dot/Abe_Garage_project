@@ -11,9 +11,23 @@ const authenticate = (req, res, next) => {
       });
     }
 
-    const token = authHeader.split(" ")[1];
+    const token = authHeader.slice(7).trim();
+
+    if (!token) {
+      return res.status(401).json({
+        status: "error",
+        message: "Authentication token is missing.",
+      });
+    }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    
+    if (!decoded.id || !decoded.role) {
+      return res.status(401).json({
+        status: "error",
+        message: "Invalid authentication token.",
+      });
+    }
 
     req.user = {
       id: decoded.id,
