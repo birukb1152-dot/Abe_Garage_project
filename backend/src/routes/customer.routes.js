@@ -22,6 +22,6 @@ router.post('/',createCustomer);
 
 router.put('/:id',updateCustomer);
 
-router.delete('/:id',deleteCustomer);
+router.delete("/:id", authorizeRoles("admin"), deleteCustomer);
 
 export default router;

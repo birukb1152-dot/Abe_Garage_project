@@ -17,6 +17,6 @@ router.get('/', getVehicles);
 router.get('/:id',getVehicleById);
 router.post('/',createVehiles);
 router.put('/:id',updateVehicle);
-router.delete('/:id',deleteVehicle);
+router.delete("/:id", authorizeRoles("admin"), deleteVehicle);
 
 export default router;

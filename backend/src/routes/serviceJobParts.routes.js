@@ -4,6 +4,7 @@ import {
   issuePartsToServiceJob,
   getPartsUsedOnServiceJob,
   returnPartsFromServiceJob,
+  getAvailableInventoryForServiceJob,
 } from "../controllers/serviceJobParts.controller.js";
 
 import authenticate from "../middleware/auth.middleware.js";
@@ -21,6 +22,12 @@ router.post(
 router.get("/job/:jobId",
     authorizeRoles("admin", "receptionist", "mechanic"),
     getPartsUsedOnServiceJob
+);
+
+router.get(
+  "/job/:jobId/inventory",
+  authorizeRoles("admin", "receptionist", "mechanic"),
+  getAvailableInventoryForServiceJob,
 );
 
 router.post("/:id/return",

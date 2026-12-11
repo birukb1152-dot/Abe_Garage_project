@@ -505,3 +505,69 @@ export const returnPartsFromServiceJob = async (req, res) => {
     }
   }
 };
+
+// Get available inventory parts for a service job
+export const getAvailableInventoryForServiceJob = async (req, res) => {
+  const jobId = Number(req.params.jobId);
+  const { id: userId, role } = req.user;
+
+  if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+    return res.status(400).json({
+      status: "error",
+      message: "Valid service job ID is required",
+    });
+  }
+
+  if (!["admin", "receptionist", "mechanic"].includes(role)) {
+    return res.status(403).json({
+      status: "error",
+      message: "You are not authorized to view available inventory",
+    });
+  }
+
+  try {
+    const [jobs] = await pool.execute(
+      `SELECT id, assigned_mechanic_id
+       FROM service_jobs
+       WHERE id = ?`,
+      [jobId]
+    );
+
+    if (jobs.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        message: "Service job not found",
+      });
+    }
+
+    if (
+      role === "mechanic" &&
+      Number(jobs[0].assigned_mechanic_id) !== Number(userId)
+    ) {
+      return res.status(403).json({
+        status: "error",
+        message: "You can only view inventory for your assigned service jobs",
+      });
+    }
+
+    const [inventory] = await pool.execute(
+      `SELECT id, part_name, part_number, quantity, unit_price
+       FROM inventory
+       WHERE quantity > 0
+       ORDER BY part_name ASC`
+    );
+
+    return res.status(200).json({
+      status: "success",
+      count: inventory.length,
+      inventory,
+    });
+  } catch (error) {
+    console.error("Get available inventory for service job error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Failed to retrieve available inventory",
+    });
+  }
+};
